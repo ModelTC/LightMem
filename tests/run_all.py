@@ -6,11 +6,12 @@ import sys
 import os
 from pathlib import Path
 
+
 def run_test(test_file):
     """运行单个测试文件"""
     print(f"\n{'=' * 60}")
     print(f"运行测试: {test_file}")
-    print('=' * 60)
+    print("=" * 60)
 
     try:
         result = subprocess.run(
@@ -18,7 +19,7 @@ def run_test(test_file):
             cwd=Path(__file__).parent,
             capture_output=False,
             text=True,
-            timeout=300  # 5分钟超时
+            timeout=300,  # 5分钟超时
         )
         return result.returncode == 0
     except subprocess.TimeoutExpired:
@@ -28,19 +29,21 @@ def run_test(test_file):
         print(f"✗ 测试异常: {e}")
         return False
 
+
 def main():
     # 测试文件列表（按优先级排序）
     test_files = [
-        "error_handling.py",    # 错误处理
-        "boundary.py",          # 边界条件
-        "query.py",             # 查询功能
-        "write.py",             # 写入性能
-        "read.py",              # 读取性能
-        "data_integrity.py",    # 数据完整性
-        "task_management.py",   # 任务管理
-        "abort.py",             # 中止功能
-        "concurrency.py",       # 并发测试（最后，最耗时）
-        "mixed_lru.py",         # 混合读写+LRU压力测试
+        "idle_workers.py",
+        "error_handling.py",  # 错误处理
+        "boundary.py",  # 边界条件
+        "query.py",  # 查询功能
+        "write.py",  # 写入性能
+        "read.py",  # 读取性能
+        "data_integrity.py",  # 数据完整性
+        "task_management.py",  # 任务管理
+        "abort.py",  # 中止功能
+        "concurrency.py",  # 并发测试（最后，最耗时）
+        "mixed_lru.py",  # 混合读写+LRU压力测试
     ]
 
     tests_dir = Path(__file__).parent
@@ -84,6 +87,7 @@ def main():
     cache_dir = tests_dir / "cache"
     if cache_dir.exists():
         import shutil
+
         print(f"\n清理缓存目录: {cache_dir}")
         try:
             shutil.rmtree(cache_dir)
@@ -92,6 +96,7 @@ def main():
             print(f"⚠ 清理缓存失败: {e}")
 
     sys.exit(0 if failed == 0 else 1)
+
 
 if __name__ == "__main__":
     main()

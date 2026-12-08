@@ -52,7 +52,7 @@ public:
   LocalCacheService(const string &file, size_t storage_size, size_t num_shard, const torch::Tensor &kvcache,
                     const size_t num_workers, const std::string &index_endpoint = "", bool bandwidth_log = true,
                     const std::string &index_prefix = "")
-      : CacheService(kvcache), stop_(false), num_workers_(num_workers), block_size_(0), bandwidth_log_(bandwidth_log),
+      : CacheService(kvcache), num_workers_(num_workers), block_size_(0), bandwidth_log_(bandwidth_log),
         online_mode_(!index_endpoint.empty()) {
     block_size_ = static_cast<size_t>(this->block_size());
 
@@ -78,7 +78,7 @@ public:
    * @brief Destructor, stops all worker threads and releases resources.
    */
   ~LocalCacheService() {
-    stop_ = true;
+    queue_->stop();
     for (auto &worker : workers_) {
       if (worker.joinable()) {
         worker.join();
@@ -184,7 +184,6 @@ public:
    * @brief Runs worker threads.
    */
   void run() {
-    stop_ = false;
     for (size_t i = 0; i < num_workers_; ++i) {
       workers_.emplace_back(&LocalCacheService::work, this, static_cast<int32_t>(i));
     }
@@ -320,31 +319,23 @@ private:
    * @param index Thread index
    */
   void work(int32_t index) {
-    while (!stop_) {
-      if (auto block = this->queue_->claim()) {
-        if (block != nullptr) {
-          auto task = block->get_task();
-          if (!task) {
-            fprintf(stderr, "[light_mem warning] worker %d: task has been destroyed for block with hash %s\n", index,
-                    block->hash.c_str());
-            continue; // Task has been destroyed
-          }
-          char *cpu_buffer =
-              (task->operation_mode == Mode::Read) ? r_cpu_buffers_[index].get() : w_cpu_buffers_[index].get();
-          try {
-            processTask(block, cpu_buffer);
-          } catch (const std::exception &e) {
-            fprintf(stderr,
-                    "[light_mem error] worker %d: exception while processing block (hash=%s): %s; aborting block\n",
-                    index, block->hash.c_str(), e.what());
-            this->abort(block);
-          } catch (...) {
-            fprintf(stderr,
-                    "[light_mem error] worker %d: unknown exception while processing block (hash=%s); aborting block\n",
-                    index, block->hash.c_str());
-            this->abort(block);
-          }
-        }
+    for (;;) {
+      auto [task, block] = queue_->wait_and_claim();
+      if (!block) {
+        return;
+      }
+      char *cpu_buffer =
+          (task->operation_mode == Mode::Read) ? r_cpu_buffers_[index].get() : w_cpu_buffers_[index].get();
+      try {
+        processTask(block, cpu_buffer);
+      } catch (const std::exception &e) {
+        fprintf(stderr, "[light_mem error] worker %d: exception while processing block (hash=%s): %s; aborting block\n",
+                index, block->hash.c_str(), e.what());
+        this->abort(block);
+      } catch (...) {
+        fprintf(stderr, "[light_mem error] worker %d: unknown exception while processing block (hash=%s); aborting block\n",
+                index, block->hash.c_str());
+        this->abort(block);
       }
     }
   }
@@ -743,7 +734,6 @@ private:
   size_t block_size_;                        ///< Block size
   unique_ptr<LocalStorageEngine> storage_;   ///< Local storage engine
   vector<thread> workers_;                   ///< Worker threads
-  bool stop_;                                ///< Thread stop flag
   size_t num_workers_;                       ///< Number of worker threads
   vector<unique_ptr<char[]>> r_cpu_buffers_; ///< CPU buffers for read worker (RAII managed)
   vector<unique_ptr<char[]>> w_cpu_buffers_; ///< CPU buffers for write worker (RAII managed)

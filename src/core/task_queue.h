@@ -1,16 +1,13 @@
 #pragma once
 
-#include "config.h"
 #include "core/cache_task.h"
 #include "core/error.h"
 
-#include <boost/lockfree/queue.hpp>
-
-#include <atomic>
-#include <cstdint>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
-#include <vector>
+#include <queue>
+#include <utility>
 
 namespace cache::queue {
 
@@ -25,35 +22,66 @@ public:
   TaskQueue &operator=(const TaskQueue &) = delete;
 
   cache::error::LMError_t submit(const std::shared_ptr<cache::task::CacheTask> &task) {
-    for (const auto &block : task->blocks) {
-      blocks_.push(block.get());
+    if (task->blocks.empty()) {
+      return cache::error::LM_SUCCESS;
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      tasks_.push({task, 0});
+    }
+    if (task->blocks.size() == 1) {
+      ready_.notify_one();
+    } else {
+      ready_.notify_all();
     }
     return cache::error::LM_SUCCESS;
   }
 
-  cache::task::CacheBlock *claim() {
-    cache::task::CacheBlock *block = nullptr;
-    if (blocks_.pop(block)) {
-      // Get the task to check if it's been aborted
-      auto task = block->get_task();
-      if (!task) {
-        return nullptr;  // Task destroyed, skip this block
-      }
-      // Check if this block was already aborted before claiming it
+  std::pair<std::shared_ptr<cache::task::CacheTask>, cache::task::CacheBlock *> wait_and_claim() {
+    for (;;) {
+      std::shared_ptr<cache::task::CacheTask> task;
+      cache::task::CacheBlock *block;
       {
-        std::lock_guard<std::mutex> lock(task->state_mutex);
-        if (block->state == cache::task::State::Aborted) {
-          return nullptr;  // Block was aborted, don't process it
+        std::unique_lock<std::mutex> lock(mutex_);
+        ready_.wait(lock, [this] { return stopped_ || !tasks_.empty(); });
+        if (stopped_) {
+          return {};
         }
-        block->state = cache::task::State::Working;
+        auto &pending = tasks_.front();
+        task = pending.task;
+        block = task->blocks[pending.next_block++].get();
+        if (pending.next_block == task->blocks.size()) {
+          tasks_.pop();
+        }
       }
-      return block;
+
+      std::lock_guard<std::mutex> lock(task->state_mutex);
+      if (block->state == cache::task::State::Aborted) {
+        continue;
+      }
+      block->state = cache::task::State::Working;
+      return {std::move(task), block};
     }
-    return nullptr;
+  }
+
+  void stop() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stopped_ = true;
+    }
+    ready_.notify_all();
   }
 
 private:
-  boost::lockfree::queue<cache::task::CacheBlock *> blocks_{LM_QueueSize};
+  struct PendingTask {
+    std::shared_ptr<cache::task::CacheTask> task;
+    std::size_t next_block;
+  };
+
+  std::mutex mutex_;
+  std::condition_variable ready_;
+  std::queue<PendingTask> tasks_;
+  bool stopped_ = false;
 };
 
 } // namespace cache::queue
